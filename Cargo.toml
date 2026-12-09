@@ -1,0 +1,28 @@
+[package]
+name = "background-job-queue"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = [
+    ".",
+    "migration",
+    "repository"
+]
+
+[workspace.dependencies]
+sea-orm = { version = "2.0", features = [ "sqlx-sqlite", "runtime-tokio-rustls" ] }
+repository = { path = "./repository" }
+chrono = { version = "0.4.45", features = [ "serde" ] }
+serde = { version = "1.0.230", features = [ "derive" ] }
+
+[dependencies]
+serde.workspace = true
+chrono.workspace = true
+sea-orm.workspace = true
+repository.workspace = true
+
+actix-web = "4.22.0"
+tokio = "1.54.1"
+serde_json = "1.0.157"
+tracing = "0.1.44"

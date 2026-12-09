@@ -1,0 +1,156 @@
+use actix_web::{HttpResponse, Responder, Scope, get, post, web};
+use repository::{error::RepositoryError, job_list};
+use sea_orm::{DatabaseConnection, entity::prelude::DateTimeUtc, sqlx::types::Uuid};
+use serde::Deserialize;
+use tracing::{Level, event, span};
+
+pub fn scope() -> Scope {
+    web::scope("/api")
+        .service(add_job)
+        .service(find_jobs)
+        .service(find_job_by_id)
+        .service(find_job_status_by_id)
+        .service(cancel_job)
+        .service(get_status_statistic)
+}
+
+fn convert_repository_error(err: RepositoryError) -> HttpResponse {
+    match err.kind {
+        repository::error::RepositoryErrorKind::InvalidValue { column } => {
+            HttpResponse::BadRequest().body(format!("Invalid value on {column}."))
+        }
+        repository::error::RepositoryErrorKind::DbError(_) => {
+            HttpResponse::InternalServerError().body("Faield to create, try later.")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AddJobRequest {
+    #[serde(rename = "type")]
+    kind: String,
+    payload: serde_json::Value,
+    priority: u32,
+}
+
+#[post("/jobs")]
+async fn add_job(
+    request: web::Json<AddJobRequest>,
+    db: web::Data<DatabaseConnection>,
+) -> impl Responder {
+    let span = span!(Level::INFO, "add_job");
+    let _guard = span.enter();
+
+    if job_list::Model::PRIORITY_RANGE.contains(&request.priority) {
+        return HttpResponse::BadRequest().body(format!(
+            "The priority should be between {} and {} (non-inclusive).",
+            job_list::Model::PRIORITY_RANGE.start,
+            job_list::Model::PRIORITY_RANGE.end
+        ));
+    }
+
+    // TODO: check the availability of job type
+
+    let model = match job_list::create(
+        job_list::Data {
+            kind: request.kind.clone(),
+            payload: serde_json::to_string(&request.payload).unwrap(),
+            priority: request.priority,
+        },
+        &db,
+    )
+    .await
+    {
+        Ok(model) => model,
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            return convert_repository_error(err);
+        }
+    };
+
+    event!(Level::INFO, "Created a job with id {}", model.id);
+    HttpResponse::Accepted().json(model)
+}
+
+#[derive(Deserialize)]
+struct JobQueryFilter {
+    created_since: Option<DateTimeUtc>,
+    created_before: Option<DateTimeUtc>,
+
+    with_statuses: Option<Vec<String>>,
+    with_priorities: Option<Vec<u32>>,
+}
+
+impl From<JobQueryFilter> for job_list::SelectFilter {
+    fn from(value: JobQueryFilter) -> Self {
+        Self {
+            created_since: value.created_since,
+            created_before: value.created_before,
+
+            with_statuses: value.with_statuses,
+            with_priorities: value.with_priorities,
+        }
+    }
+}
+
+#[get("/jobs")]
+async fn find_jobs(
+    filter: web::Query<JobQueryFilter>,
+    db: web::Data<DatabaseConnection>,
+) -> impl Responder {
+    let span = span!(Level::INFO, "find_jobs");
+    let _guard = span.enter();
+
+    match job_list::find(filter.0.into(), &db).await {
+        Ok(models) => HttpResponse::Ok().json(models),
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            convert_repository_error(err)
+        }
+    }
+}
+
+#[get("/jobs/{id}")]
+async fn find_job_by_id(id: web::Path<Uuid>, db: web::Data<DatabaseConnection>) -> impl Responder {
+    let span = span!(Level::INFO, "find_job_by_id");
+    let _guard = span.enter();
+
+    match job_list::find_by_id(*id, &db).await {
+        Ok(Some(model)) => HttpResponse::Found().json(model),
+        Ok(None) => HttpResponse::NotFound().body("The requested job doesn't exist."),
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            convert_repository_error(err)
+        }
+    }
+}
+
+#[get("/jobs/{id}/status")]
+async fn find_job_status_by_id(
+    id: web::Path<Uuid>,
+    db: web::Data<DatabaseConnection>,
+) -> impl Responder {
+    let span = span!(Level::INFO, "find_job_status_by_id");
+    let _guard = span.enter();
+
+    match job_list::find_by_id(*id, &db).await {
+        Ok(Some(model)) => HttpResponse::Found().body(model.status),
+        Ok(None) => HttpResponse::NotFound().body("The requested job doesn't exist."),
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            convert_repository_error(err)
+        }
+    }
+}
+
+#[post("/jobs/{id}/cancel")]
+async fn cancel_job() -> impl Responder {
+    todo!();
+    HttpResponse::Ok()
+}
+
+#[get("/status-statistic")]
+async fn get_status_statistic() -> impl Responder {
+    todo!();
+    HttpResponse::Ok()
+}

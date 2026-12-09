@@ -1,0 +1,64 @@
+use sea_orm_migration::{prelude::*, schema::*};
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table("job_list")
+                    .if_not_exists()
+                    .col(pk_uuid("id"))
+                    .col(string("type"))
+                    .col(timestamp("created_at"))
+                    .col(string("payload"))
+                    .col(integer("priority"))
+                    .col(integer("attempt").default(0))
+                    .col(string("status"))
+                    .check(Check::named(
+                        "ck_job_status",
+                        Expr::col("status").is_in(repository::job_list::Model::AVAILABLE_STATUSES),
+                    ))
+                    .check(Check::named(
+                        "ck_priority_range",
+                        Expr::col("priority").is_in(repository::job_list::Model::PRIORITY_RANGE),
+                    ))
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table("running_jobs")
+                    .if_not_exists()
+                    .col(pk_auto("id"))
+                    .col(integer("instance_id"))
+                    .col(integer("worker_id"))
+                    .col(integer("job_id"))
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk_job_id")
+                            .from("running_jobs", "job_id")
+                            .to("job_list", "id")
+                            .on_delete(ForeignKeyAction::NoAction)
+                            .on_update(ForeignKeyAction::NoAction),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(Table::drop().table("running_jobs").to_owned())
+            .await?;
+
+        manager
+            .drop_table(Table::drop().table("job_list").to_owned())
+            .await
+    }
+}
