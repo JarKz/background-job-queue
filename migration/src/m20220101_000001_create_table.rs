@@ -1,5 +1,29 @@
 use sea_orm_migration::{prelude::*, schema::*};
 
+const AVAILABLE_STATUSES: [&str; 7] = [
+    Status::PENDING,
+    Status::SCHEDULED,
+    Status::RUNNING,
+    Status::SUCCEEDED,
+    Status::FAILED,
+    Status::DEAD,
+    Status::CANCELLED,
+];
+
+const PRIORITY_RANGE: std::ops::Range<u32> = 0..4;
+
+struct Status;
+
+impl Status {
+    const PENDING: &str = "pending";
+    const SCHEDULED: &str = "scheduled";
+    const RUNNING: &str = "running";
+    const SUCCEEDED: &str = "succeeded";
+    const FAILED: &str = "failed";
+    const DEAD: &str = "dead";
+    const CANCELLED: &str = "cancelled";
+}
+
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
@@ -20,11 +44,11 @@ impl MigrationTrait for Migration {
                     .col(string("status"))
                     .check(Check::named(
                         "ck_job_status",
-                        Expr::col("status").is_in(repository::job_list::Model::AVAILABLE_STATUSES),
+                        Expr::col("status").is_in(AVAILABLE_STATUSES),
                     ))
                     .check(Check::named(
                         "ck_priority_range",
-                        Expr::col("priority").is_in(repository::job_list::Model::PRIORITY_RANGE),
+                        Expr::col("priority").is_in(PRIORITY_RANGE),
                     ))
                     .to_owned(),
             )

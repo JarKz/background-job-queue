@@ -4,4 +4,5 @@ pub mod prelude;
 
 pub mod job_list;
 pub mod running_jobs;
+pub mod scheduled_jobs;
 pub mod error;

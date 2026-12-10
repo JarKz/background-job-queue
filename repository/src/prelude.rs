@@ -2,3 +2,4 @@
 
 pub use super::job_list::Entity as JobList;
 pub use super::running_jobs::Entity as RunningJobs;
+pub use super::scheduled_jobs::Entity as ScheduledJobs;

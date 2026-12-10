@@ -2,7 +2,7 @@ use actix_web::{HttpResponse, Responder, Scope, get, post, web};
 use repository::{error::RepositoryError, job_list};
 use sea_orm::{DatabaseConnection, entity::prelude::DateTimeUtc, sqlx::types::Uuid};
 use serde::Deserialize;
-use tracing::{Level, event, span};
+use tracing::{Level, event};
 
 pub fn scope() -> Scope {
     web::scope("/api")
@@ -34,18 +34,20 @@ struct AddJobRequest {
 }
 
 #[post("/jobs")]
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "api::add_job"
+)]
 async fn add_job(
     request: web::Json<AddJobRequest>,
     db: web::Data<DatabaseConnection>,
 ) -> impl Responder {
-    let span = span!(Level::INFO, "add_job");
-    let _guard = span.enter();
-
-    if job_list::Model::PRIORITY_RANGE.contains(&request.priority) {
+    if job_list::PRIORITY_RANGE.contains(&request.priority) {
         return HttpResponse::BadRequest().body(format!(
             "The priority should be between {} and {} (non-inclusive).",
-            job_list::Model::PRIORITY_RANGE.start,
-            job_list::Model::PRIORITY_RANGE.end
+            job_list::PRIORITY_RANGE.start,
+            job_list::PRIORITY_RANGE.end
         ));
     }
 
@@ -94,13 +96,15 @@ impl From<JobQueryFilter> for job_list::SelectFilter {
 }
 
 #[get("/jobs")]
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "api::find_jobs"
+)]
 async fn find_jobs(
     filter: web::Query<JobQueryFilter>,
     db: web::Data<DatabaseConnection>,
 ) -> impl Responder {
-    let span = span!(Level::INFO, "find_jobs");
-    let _guard = span.enter();
-
     match job_list::find(filter.0.into(), &db).await {
         Ok(models) => HttpResponse::Ok().json(models),
         Err(err) => {
@@ -111,10 +115,12 @@ async fn find_jobs(
 }
 
 #[get("/jobs/{id}")]
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "api::find_job_by_id"
+)]
 async fn find_job_by_id(id: web::Path<Uuid>, db: web::Data<DatabaseConnection>) -> impl Responder {
-    let span = span!(Level::INFO, "find_job_by_id");
-    let _guard = span.enter();
-
     match job_list::find_by_id(*id, &db).await {
         Ok(Some(model)) => HttpResponse::Found().json(model),
         Ok(None) => HttpResponse::NotFound().body("The requested job doesn't exist."),
@@ -126,13 +132,15 @@ async fn find_job_by_id(id: web::Path<Uuid>, db: web::Data<DatabaseConnection>) 
 }
 
 #[get("/jobs/{id}/status")]
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "api::find_job_status_by_id"
+)]
 async fn find_job_status_by_id(
     id: web::Path<Uuid>,
     db: web::Data<DatabaseConnection>,
 ) -> impl Responder {
-    let span = span!(Level::INFO, "find_job_status_by_id");
-    let _guard = span.enter();
-
     match job_list::find_by_id(*id, &db).await {
         Ok(Some(model)) => HttpResponse::Found().body(model.status),
         Ok(None) => HttpResponse::NotFound().body("The requested job doesn't exist."),
