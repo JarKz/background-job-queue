@@ -534,11 +534,14 @@ version = "0.1.0"
 dependencies = [
  "actix-web",
  "async-channel",
+ "async-trait",
  "chrono",
+ "derive_more",
  "repository",
  "sea-orm",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tracing",
 ]

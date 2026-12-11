@@ -24,8 +24,13 @@ impl Status {
     const CANCELLED: &str = "cancelled";
 }
 
-#[derive(DeriveMigrationName)]
 pub struct Migration;
+
+impl MigrationName for Migration {
+    fn name(&self) -> &str {
+        "m20261209_060000_create_job_list_table"
+    }
+}
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
@@ -52,35 +57,10 @@ impl MigrationTrait for Migration {
                     ))
                     .to_owned(),
             )
-            .await?;
-
-        manager
-            .create_table(
-                Table::create()
-                    .table("running_jobs")
-                    .if_not_exists()
-                    .col(pk_auto("id"))
-                    .col(integer("instance_id"))
-                    .col(integer("worker_id"))
-                    .col(integer("job_id"))
-                    .foreign_key(
-                        ForeignKey::create()
-                            .name("fk_job_id")
-                            .from("running_jobs", "job_id")
-                            .to("job_list", "id")
-                            .on_delete(ForeignKeyAction::NoAction)
-                            .on_update(ForeignKeyAction::NoAction),
-                    )
-                    .to_owned(),
-            )
             .await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table("running_jobs").to_owned())
-            .await?;
-
         manager
             .drop_table(Table::drop().table("job_list").to_owned())
             .await

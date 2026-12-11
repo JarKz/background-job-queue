@@ -4,7 +4,7 @@ pub struct Migration;
 
 impl MigrationName for Migration {
     fn name(&self) -> &str {
-        "m20261210_115206_scheduled_jobs"
+        "m20261210_115206_create_scheduled_jobs"
     }
 }
 
@@ -16,7 +16,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table("scheduled_jobs")
                     .col(pk_auto("id"))
-                    .col(uuid("job_id"))
+                    .col(uuid_uniq("job_id"))
                     .col(timestamp("lease_until"))
                     .foreign_key(
                         ForeignKey::create()

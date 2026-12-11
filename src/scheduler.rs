@@ -4,7 +4,7 @@ use async_channel::{Receiver, Sender};
 use chrono::Utc;
 use repository::{
     job_list::{self, Job, JobId, Status},
-    scheduled_jobs,
+    running_jobs, scheduled_jobs,
 };
 use sea_orm::TransactionTrait;
 use tracing::{Level, event};
@@ -69,31 +69,78 @@ impl Scheduler {
             }
         };
 
-        let requeued_jobs = match job_list::requeue_expired_jobs(&transaction).await {
-            Ok(requeued_jobs) => {
-                if requeued_jobs.is_empty() {
-                    return;
-                }
+        if let Err(err) = running_jobs::remove_obsolete_entries(&transaction).await {
+            event!(
+                Level::ERROR,
+                "Failed to remove obsolete entries from running_jobs table: {err}"
+            );
+            return;
+        }
 
-                event!(
-                    Level::INFO,
-                    "Successfully requeued {} expired jobs.",
-                    requeued_jobs.len()
-                );
+        let requeued_running_jobs = match job_list::requeue_expired_running_jobs(&transaction).await
+        {
+            Ok(requeued_jobs) => {
+                if !requeued_jobs.is_empty() {
+                    event!(
+                        Level::INFO,
+                        "Successfully requeued {} expired running jobs.",
+                        requeued_jobs.len()
+                    );
+                }
 
                 requeued_jobs
             }
             Err(err) => {
-                event!(Level::ERROR, "Failed to requeue expired jobs: {err}");
+                event!(
+                    Level::ERROR,
+                    "Failed to requeue expired running jobs: {err}"
+                );
                 return;
             }
         };
 
-        if let Err(err) = scheduled_jobs::remove_by_job_ids(
-            requeued_jobs.into_iter().map(|job| job.id),
-            &transaction,
-        )
-        .await
+        if !requeued_running_jobs.is_empty()
+            && let Err(err) = running_jobs::remove_by_job_generations(
+                requeued_running_jobs.into_iter().map(|job| job.into()),
+                &transaction,
+            )
+            .await
+        {
+            event!(
+                Level::ERROR,
+                "Failed to remove obsolete running job leases: {err}"
+            );
+            return;
+        }
+
+        let requeued_scheduled_jobs =
+            match job_list::requeue_expired_scheduled_jobs(&transaction).await {
+                Ok(requeued_jobs) => {
+                    if !requeued_jobs.is_empty() {
+                        event!(
+                            Level::INFO,
+                            "Successfully requeued {} expired scheduled jobs.",
+                            requeued_jobs.len()
+                        );
+                    }
+
+                    requeued_jobs
+                }
+                Err(err) => {
+                    event!(
+                        Level::ERROR,
+                        "Failed to requeue expired scheduled jobs: {err}"
+                    );
+                    return;
+                }
+            };
+
+        if !requeued_scheduled_jobs.is_empty()
+            && let Err(err) = scheduled_jobs::remove_by_job_ids(
+                requeued_scheduled_jobs.into_iter().map(|job| job.id),
+                &transaction,
+            )
+            .await
         {
             event!(
                 Level::ERROR,

@@ -1,10 +1,58 @@
-pub trait BackgroundJob {
-    fn process(&self, request: String) -> ProcessResult;
+use std::{collections::HashMap, sync::Arc};
+
+use derive_more::Display;
+use tokio::task::JoinError;
+
+pub type JobExecutorRegistry = HashMap<Box<str>, JobExecutor>;
+
+pub enum JobExecutor {
+    Blocking(Arc<dyn BlockingBackgroundJob>),
+    Async(Arc<dyn AsyncBackgroundJob>),
 }
 
-pub enum ProcessResult {
-    Success,
-    Fail
+impl JobExecutor {
+    pub async fn execute(&self, payload: String) -> Result<(), JobExecutionError> {
+        match self {
+            JobExecutor::Blocking(blocking_background_job) => {
+                let executor = blocking_background_job.clone();
+
+                Ok(tokio::task::spawn_blocking(move || executor.process(payload)).await??)
+            }
+            JobExecutor::Async(async_background_job) => {
+                Ok(async_background_job.process(payload).await?)
+            }
+        }
+    }
 }
 
-// TODO: implement simple BackgroundJobs
+#[derive(Debug, Display, thiserror::Error)]
+pub enum JobExecutionError {
+    JobError(#[from] JobError),
+    #[display("Failed to join blocking process spawned by tokio")]
+    JoinFail(#[from] JoinError),
+}
+
+pub trait BlockingBackgroundJob: Send + Sync + 'static {
+    fn process(&self, payload: String) -> ProcessResult;
+}
+
+#[async_trait::async_trait]
+pub trait AsyncBackgroundJob: Send + Sync + 'static {
+    async fn process(&self, payload: String) -> ProcessResult;
+}
+
+pub type ProcessResult = Result<(), JobError>;
+
+#[derive(Debug, Display)]
+#[display("{message}: {kind}")]
+pub struct JobError {
+    pub kind: JobErrorKind,
+    pub message: String,
+}
+
+#[derive(Debug, Display)]
+pub enum JobErrorKind {
+    Unspecified,
+}
+
+impl std::error::Error for JobError {}

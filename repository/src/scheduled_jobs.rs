@@ -10,6 +10,7 @@ use crate::error::{RepositoryError, RepositoryErrorKind};
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
+    #[sea_orm(unique)]
     pub job_id: Uuid,
     pub lease_until: DateTimeUtc,
 }
@@ -82,12 +83,7 @@ where
     let iter = job_identifiers.into_iter();
 
     if iter.len() == 0 {
-        return Err(RepositoryError {
-            kind: RepositoryErrorKind::InvalidValue {
-                column: "job_id".to_string(),
-            },
-            message: "The list of job identifiers must be not empty".to_string(),
-        });
+        return Ok(DeleteResult::empty());
     }
 
     Entity::delete_many()
