@@ -6,7 +6,7 @@ use chrono::Utc;
 use derive_more::Display;
 use sea_orm::{
     ActiveValue, Condition, ExprTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect,
-    TransactionTrait, UpdateResult, entity::prelude::*, sea_query::Query,
+    UpdateResult, entity::prelude::*, sea_query::Query,
 };
 use serde::Serialize;
 

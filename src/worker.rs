@@ -15,7 +15,7 @@ use tracing::{Level, event};
 
 use crate::{
     ApplicationState,
-    background_job::{JobErrorKind, JobExecutionError, JobExecutorRegistry},
+    background_job::{JobErrorKind, JobExecutionError, JobExecutor, JobExecutorRegistry},
 };
 
 pub struct Worker {
@@ -76,8 +76,16 @@ impl Worker {
                 }
             };
 
+            let (model, executor) = match self.get_job_executor(claimed_job).await {
+                Ok((model, executor)) => (model, executor),
+                Err(worker_error) => {
+                    event!(Level::ERROR, "{worker_error}");
+                    continue;
+                }
+            };
+
             let cancellation_token = CancellationToken::new();
-            let execution = self.execute_job(claimed_job, cancellation_token.clone());
+            let execution = self.execute_job(model, executor, cancellation_token.clone());
 
             tokio::pin!(execution);
 
@@ -98,7 +106,26 @@ impl Worker {
                         Ok(()) => {
                             cancellation_token.cancel();
 
-                            self.handle_execution_result(execution.await, claimed_job, true).await;
+                            match running_jobs::renew_lease(
+                                claimed_job,
+                                Utc::now() + executor.cancel_duration(),
+                                &**self.application_state.database,
+                            )
+                            .await {
+                                Ok(update_result) => {
+                                    if update_result.rows_affected != 1 {
+                                        event!(Level::ERROR, "{}", WorkerError::JobIsExpired { claimed_job });
+                                        let _ = execution.await;
+                                    } else {
+                                        self.handle_execution_result(execution.await, claimed_job, true).await;
+                                    }
+                                },
+                                Err(err) => {
+                                    event!(Level::ERROR, "{err}");
+                                    let _ = execution.await;
+                                }
+                            }
+
                         }
                         Err(err) => {
                             event!(Level::ERROR, "{err}");
@@ -139,11 +166,10 @@ impl Worker {
         Ok(claimed_job)
     }
 
-    async fn execute_job(
+    async fn get_job_executor(
         &self,
         claimed_job: ClaimedJob,
-        cancellation_token: CancellationToken,
-    ) -> Result<(), WorkerError> {
+    ) -> Result<(job_list::Model, &JobExecutor), WorkerError> {
         let Some(job) =
             job_list::find_running_job(claimed_job, &**self.application_state.database).await?
         else {
@@ -154,20 +180,27 @@ impl Worker {
             return Err(WorkerError::MissingJobExecutor { job_type: job.kind });
         };
 
-        Ok(job_executor
-            .execute(job.payload, cancellation_token)
-            .await?)
+        Ok((job, job_executor))
+    }
+
+    async fn execute_job(
+        &self,
+        job: job_list::Model,
+        executor: &JobExecutor,
+        cancellation_token: CancellationToken,
+    ) -> Result<(), JobExecutionError> {
+        executor.execute(job.payload, cancellation_token).await
     }
 
     async fn handle_execution_result(
         &self,
-        result: Result<(), WorkerError>,
+        result: Result<(), JobExecutionError>,
         claimed_job: ClaimedJob,
         has_cancelled: bool,
     ) {
         let new_status = match result {
             Ok(()) => Status::SUCCEEDED,
-            Err(WorkerError::JobExecutionError(execution_error)) => {
+            Err(execution_error) => {
                 let mut status = match execution_error {
                     JobExecutionError::JobError(ref job_error) => match job_error.kind {
                         JobErrorKind::Cancelled => Status::CANCELLED,
@@ -191,7 +224,6 @@ impl Worker {
                     status
                 }
             }
-            Err(_) => return,
         };
 
         if let Err(err) = self.update_status(claimed_job, new_status).await {

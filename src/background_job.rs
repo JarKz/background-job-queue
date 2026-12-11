@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use derive_more::Display;
 use tokio::task::JoinError;
@@ -12,6 +12,15 @@ pub enum JobExecutor {
 }
 
 impl JobExecutor {
+    pub fn cancel_duration(&self) -> Duration {
+        match self {
+            JobExecutor::Blocking(blocking_background_job) => {
+                blocking_background_job.cancel_duration()
+            }
+            JobExecutor::Async(async_background_job) => async_background_job.cancel_duration(),
+        }
+    }
+
     pub async fn execute(
         &self,
         payload: String,
@@ -41,11 +50,15 @@ pub enum JobExecutionError {
 }
 
 pub trait BlockingBackgroundJob: Send + Sync + 'static {
+    fn cancel_duration(&self) -> Duration;
+
     fn process(&self, payload: String, cancellation_token: CancellationToken) -> ProcessResult;
 }
 
 #[async_trait::async_trait]
 pub trait AsyncBackgroundJob: Send + Sync + 'static {
+    fn cancel_duration(&self) -> Duration;
+
     async fn process(
         &self,
         payload: String,
