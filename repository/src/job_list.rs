@@ -6,7 +6,7 @@ use chrono::Utc;
 use derive_more::Display;
 use sea_orm::{
     ActiveValue, Condition, ExprTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect,
-    UpdateResult, entity::prelude::*, sea_query::Query,
+    TransactionTrait, UpdateResult, entity::prelude::*, sea_query::Query,
 };
 use serde::Serialize;
 
@@ -38,15 +38,20 @@ pub const PRIORITY_WEIGHTS: [u32; priority_range_size()] = [6, 3, 2, 1];
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
+
     #[sea_orm(column_name = "type")]
     pub kind: String,
     pub created_at: DateTimeUtc,
     pub payload: String,
+
     pub priority: i64,
+
     pub attempt: i64,
     pub max_attempts: i64,
+
     pub execution_generation: i64,
     pub status: String,
+    pub cancellation_requested: bool,
 }
 
 pub struct Status;
@@ -404,6 +409,70 @@ where
             kind: RepositoryErrorKind::DbError(err),
             message: "Failed to requeue running expired jobs".to_string(),
         })
+}
+
+pub async fn has_cancellation_requested<C>(
+    claimed_job: ClaimedJob,
+    db: &C,
+) -> Result<bool, RepositoryError>
+where
+    C: ConnectionTrait,
+{
+    Entity::find_by_id(claimed_job.job_id)
+        .filter(Column::ExecutionGeneration.eq(claimed_job.generation))
+        .filter(Column::CancellationRequested.eq(true))
+        .one(db)
+        .await
+        .map(|job| job.is_some_and(|model| model.cancellation_requested))
+        .map_err(|err| RepositoryError {
+            kind: RepositoryErrorKind::DbError(err),
+            message: "Failed to check the cancellation requested column".to_string(),
+        })
+}
+
+pub async fn cancel_job_by_id<C>(
+    job_id: Uuid,
+    transaction: &C,
+) -> Result<Option<Model>, RepositoryError>
+where
+    C: ConnectionTrait,
+{
+    let updated_entry = Entity::update_many()
+        .col_expr(
+            Column::Status,
+            Expr::case(
+                Column::Status.is_in([Status::PENDING, Status::SCHEDULED, Status::FAILED]),
+                Expr::value(Status::CANCELLED),
+            )
+            .finally(Expr::col(Column::Status))
+            .into(),
+        )
+        .col_expr(
+            Column::CancellationRequested,
+            Expr::case(Column::Status.eq(Status::RUNNING), Expr::value(true))
+                .finally(Expr::col(Column::CancellationRequested))
+                .into(),
+        )
+        .filter(Column::Id.eq(job_id))
+        .filter(Column::Status.is_in([
+            Status::PENDING,
+            Status::SCHEDULED,
+            Status::FAILED,
+            Status::RUNNING,
+        ]))
+        .exec_with_returning(transaction)
+        .await
+        .map_err(|err| RepositoryError {
+            kind: RepositoryErrorKind::DbError(err),
+            message: "Failed to update job by cancel operation".to_string(),
+        })?;
+
+    if let Some(job) = updated_entry.into_iter().next() {
+        scheduled_jobs::remove_by_job_ids([job.id], transaction).await?;
+        Ok(Some(job))
+    } else {
+        Ok(None)
+    }
 }
 
 #[derive(Serialize, Default)]

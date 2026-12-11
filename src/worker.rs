@@ -10,11 +10,12 @@ use repository::{
     running_jobs,
 };
 use sea_orm::{DbErr, TransactionTrait};
+use tokio_util::sync::CancellationToken;
 use tracing::{Level, event};
 
 use crate::{
     ApplicationState,
-    background_job::{JobExecutionError, JobExecutorRegistry},
+    background_job::{JobErrorKind, JobExecutionError, JobExecutorRegistry},
 };
 
 pub struct Worker {
@@ -43,13 +44,14 @@ pub enum WorkerError {
     JobOwnershipLost {
         claimed_job: ClaimedJob,
     },
-    JobExecutorError(#[from] JobExecutionError),
+    JobExecutionError(#[from] JobExecutionError),
     RepositoryError(#[from] RepositoryError),
     DatabaseError(#[from] DbErr),
 }
 
 impl Worker {
     const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+    const CHECK_CANCELLATION_INTERVAL: Duration = Duration::from_secs(1);
 
     #[tracing::instrument(
         level = Level::INFO,
@@ -74,31 +76,36 @@ impl Worker {
                 }
             };
 
-            let execution = self.execute_job(claimed_job);
-            let heartbeat = self.maintain_lease(claimed_job);
+            let cancellation_token = CancellationToken::new();
+            let execution = self.execute_job(claimed_job, cancellation_token.clone());
+
+            tokio::pin!(execution);
 
             tokio::select! {
-                result = execution => {
-                    let new_status = match result {
-                        Ok(()) => {
-                            Status::SUCCEEDED
-                        },
-                        Err(worker_error) => {
-                            event!(Level::INFO, "Job {job_id} has failed: {worker_error}");
-                            if claimed_job.attempt >= claimed_job.max_attempts {
-                                Status::DEAD
-                            } else {
-                                Status::FAILED
-                            }
-                        },
-                    };
+                biased;
 
-                    if let Err(err) = self.update_status(claimed_job, new_status).await {
-                        event!(Level::ERROR, "Failed to update the status of job {job_id}: {err}");
-                    }
+                result = &mut execution => {
+                    self.handle_execution_result(result, claimed_job, false).await;
                 }
-                Err(worker_error) = heartbeat => {
+                Err(worker_error) = self.maintain_lease(claimed_job) => {
                     event!(Level::ERROR, "{worker_error}");
+
+                    cancellation_token.cancel();
+                    let _ = execution.await;
+                }
+                cancellation_result = self.monitor_cancellation(claimed_job) => {
+                    match cancellation_result {
+                        Ok(()) => {
+                            cancellation_token.cancel();
+
+                            self.handle_execution_result(execution.await, claimed_job, true).await;
+                        }
+                        Err(err) => {
+                            event!(Level::ERROR, "{err}");
+                            cancellation_token.cancel();
+                            let _ = execution.await;
+                        }
+                    }
                 }
             }
         }
@@ -132,7 +139,11 @@ impl Worker {
         Ok(claimed_job)
     }
 
-    async fn execute_job(&self, claimed_job: ClaimedJob) -> Result<(), WorkerError> {
+    async fn execute_job(
+        &self,
+        claimed_job: ClaimedJob,
+        cancellation_token: CancellationToken,
+    ) -> Result<(), WorkerError> {
         let Some(job) =
             job_list::find_running_job(claimed_job, &**self.application_state.database).await?
         else {
@@ -143,7 +154,53 @@ impl Worker {
             return Err(WorkerError::MissingJobExecutor { job_type: job.kind });
         };
 
-        Ok(job_executor.execute(job.payload).await?)
+        Ok(job_executor
+            .execute(job.payload, cancellation_token)
+            .await?)
+    }
+
+    async fn handle_execution_result(
+        &self,
+        result: Result<(), WorkerError>,
+        claimed_job: ClaimedJob,
+        has_cancelled: bool,
+    ) {
+        let new_status = match result {
+            Ok(()) => Status::SUCCEEDED,
+            Err(WorkerError::JobExecutionError(execution_error)) => {
+                let mut status = match execution_error {
+                    JobExecutionError::JobError(ref job_error) => match job_error.kind {
+                        JobErrorKind::Cancelled => Status::CANCELLED,
+                        _ => Status::FAILED,
+                    },
+                    _ => Status::FAILED,
+                };
+
+                if status == Status::FAILED && has_cancelled {
+                    status = Status::CANCELLED;
+                }
+
+                event!(
+                    Level::INFO,
+                    "Job {} has failed: {execution_error}",
+                    claimed_job.job_id
+                );
+                if claimed_job.attempt >= claimed_job.max_attempts {
+                    Status::DEAD
+                } else {
+                    status
+                }
+            }
+            Err(_) => return,
+        };
+
+        if let Err(err) = self.update_status(claimed_job, new_status).await {
+            event!(
+                Level::ERROR,
+                "Failed to update the status of job {}: {err}",
+                claimed_job.job_id
+            );
+        }
     }
 
     async fn update_status(
@@ -153,8 +210,7 @@ impl Worker {
     ) -> Result<(), WorkerError> {
         let transaction = self.application_state.database.begin().await?;
 
-        let delete_result =
-            running_jobs::remove_by_claimed_job(claimed_job, &transaction).await?;
+        let delete_result = running_jobs::remove_by_claimed_job(claimed_job, &transaction).await?;
 
         if delete_result.rows_affected != 1 {
             transaction.rollback().await?;
@@ -191,6 +247,18 @@ impl Worker {
             }
 
             tokio::time::sleep(Self::HEARTBEAT_INTERVAL).await;
+        }
+    }
+
+    async fn monitor_cancellation(&self, claimed_job: ClaimedJob) -> Result<(), WorkerError> {
+        loop {
+            if job_list::has_cancellation_requested(claimed_job, &**self.application_state.database)
+                .await?
+            {
+                return Ok(());
+            }
+
+            tokio::time::sleep(Self::CHECK_CANCELLATION_INTERVAL).await;
         }
     }
 }

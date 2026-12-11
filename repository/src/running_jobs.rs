@@ -8,7 +8,7 @@ use sea_orm::{
 
 use crate::{
     error::{RepositoryError, RepositoryErrorKind},
-    job_list::{self, ClaimedJob},
+    job_list::{self, ClaimedJob, Status},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
@@ -185,8 +185,18 @@ where
                                 .eq(Expr::col((Entity, Column::JobId))),
                         )
                         .and(
-                            Expr::col((job_list::Entity, job_list::Column::ExecutionGeneration))
-                                .ne(Expr::col((Entity, Column::Generation))),
+                            Condition::any()
+                                .and(
+                                    Expr::col((
+                                        job_list::Entity,
+                                        job_list::Column::ExecutionGeneration,
+                                    ))
+                                    .ne(Expr::col((Entity, Column::Generation))),
+                                )
+                                .and(
+                                    Expr::col((job_list::Entity, job_list::Column::Status))
+                                        .ne(Expr::value(Status::RUNNING)),
+                                ),
                         ),
                 )
                 .to_owned(),

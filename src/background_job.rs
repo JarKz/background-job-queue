@@ -2,6 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use derive_more::Display;
 use tokio::task::JoinError;
+use tokio_util::sync::CancellationToken;
 
 pub type JobExecutorRegistry = HashMap<Box<str>, JobExecutor>;
 
@@ -11,16 +12,23 @@ pub enum JobExecutor {
 }
 
 impl JobExecutor {
-    pub async fn execute(&self, payload: String) -> Result<(), JobExecutionError> {
+    pub async fn execute(
+        &self,
+        payload: String,
+        cancellation_token: CancellationToken,
+    ) -> Result<(), JobExecutionError> {
         match self {
             JobExecutor::Blocking(blocking_background_job) => {
                 let executor = blocking_background_job.clone();
 
-                Ok(tokio::task::spawn_blocking(move || executor.process(payload)).await??)
+                Ok(tokio::task::spawn_blocking(move || {
+                    executor.process(payload, cancellation_token)
+                })
+                .await??)
             }
-            JobExecutor::Async(async_background_job) => {
-                Ok(async_background_job.process(payload).await?)
-            }
+            JobExecutor::Async(async_background_job) => Ok(async_background_job
+                .process(payload, cancellation_token)
+                .await?),
         }
     }
 }
@@ -33,12 +41,16 @@ pub enum JobExecutionError {
 }
 
 pub trait BlockingBackgroundJob: Send + Sync + 'static {
-    fn process(&self, payload: String) -> ProcessResult;
+    fn process(&self, payload: String, cancellation_token: CancellationToken) -> ProcessResult;
 }
 
 #[async_trait::async_trait]
 pub trait AsyncBackgroundJob: Send + Sync + 'static {
-    async fn process(&self, payload: String) -> ProcessResult;
+    async fn process(
+        &self,
+        payload: String,
+        cancellation_token: CancellationToken,
+    ) -> ProcessResult;
 }
 
 pub type ProcessResult = Result<(), JobError>;
@@ -52,6 +64,7 @@ pub struct JobError {
 
 #[derive(Debug, Display)]
 pub enum JobErrorKind {
+    Cancelled,
     Unspecified,
 }
 

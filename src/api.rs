@@ -1,8 +1,13 @@
 use std::num::NonZeroU32;
 
 use actix_web::{HttpResponse, Responder, Scope, get, post, web};
-use repository::{error::RepositoryError, job_list};
-use sea_orm::{DatabaseConnection, entity::prelude::DateTimeUtc, sqlx::types::Uuid};
+use repository::{
+    error::RepositoryError,
+    job_list::{self, Status},
+};
+use sea_orm::{
+    DatabaseConnection, TransactionTrait, entity::prelude::DateTimeUtc, sqlx::types::Uuid,
+};
 use serde::Deserialize;
 use tracing::{Level, event};
 
@@ -24,7 +29,7 @@ fn convert_repository_error(err: RepositoryError) -> HttpResponse {
             HttpResponse::BadRequest().body(format!("Invalid value on {column}."))
         }
         repository::error::RepositoryErrorKind::DbError(_) => {
-            HttpResponse::InternalServerError().body("Faield to create, try later.")
+            HttpResponse::InternalServerError().body("Failed to perform an operation, try later.")
         }
     }
 }
@@ -162,12 +167,53 @@ async fn find_job_status_by_id(
 }
 
 #[post("/jobs/{id}/cancel")]
-async fn cancel_job() -> impl Responder {
-    todo!();
-    HttpResponse::Ok()
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "api::cancel_job"
+)]
+async fn cancel_job(job_id: web::Path<Uuid>, db: web::Data<DatabaseConnection>) -> impl Responder {
+    let transaction = match db.begin().await {
+        Ok(transaction) => transaction,
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            return HttpResponse::InternalServerError()
+                .body("Failed to perform an operation, try later.");
+        }
+    };
+
+    match job_list::cancel_job_by_id(job_id.into_inner(), &transaction).await {
+        Ok(job) => {
+            if let Err(err) = transaction.commit().await {
+                event!(Level::ERROR, "{err}");
+                return HttpResponse::InternalServerError()
+                    .body("Failed to perform an operation, try later");
+            }
+
+            if let Some(model) = job {
+                if model.status == Status::RUNNING {
+                    HttpResponse::Accepted().body("The cancellation is accepted")
+                } else {
+                    HttpResponse::Ok().body("The job has cancelled")
+                }
+            } else {
+                HttpResponse::NotFound()
+                    .body("The job either is missing or is already finished/cancelled")
+            }
+        }
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            convert_repository_error(err)
+        }
+    }
 }
 
 #[get("/status-statistics")]
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "api::get_status_statistic"
+)]
 async fn get_status_statistic(db: web::Data<DatabaseConnection>) -> impl Responder {
     match job_list::status_statistics(&**db).await {
         Ok(job_statistics) => HttpResponse::Ok().json(job_statistics),
