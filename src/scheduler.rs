@@ -126,6 +126,16 @@ impl Scheduler {
     where
         C: ConnectionTrait,
     {
+        let delete_result = scheduled_jobs::remove_obsolete_entries(transaction).await?;
+
+        if delete_result.rows_affected > 0 {
+            event!(
+                Level::INFO,
+                "Removed {} obsolete entries of scheduled job leases.",
+                delete_result.rows_affected
+            )
+        }
+
         let requeued_scheduled_jobs = job_list::requeue_expired_scheduled_jobs(transaction).await?;
 
         if !requeued_scheduled_jobs.is_empty() {

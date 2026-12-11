@@ -1,9 +1,17 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use actix_web::{App, HttpServer, web};
 use sea_orm::{Database, DatabaseConnection};
+use tracing_subscriber::EnvFilter;
 
-use crate::{background_job::JobExecutorRegistry, scheduler::Scheduler, worker::Worker};
+use crate::{
+    background_job::{
+        JobExecutor, JobExecutorRegistry, always_failing::AlwaysFailing,
+        cancellation_job::CancellationJob, sleep::Sleep,
+    },
+    scheduler::Scheduler,
+    worker::Worker,
+};
 
 pub mod api;
 pub mod background_job;
@@ -12,6 +20,10 @@ pub mod worker;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_env("SCHEDULER_LOG"))
+        .init();
+
     let database = web::Data::new(
         Database::connect("sqlite:./test.db")
             .await
@@ -67,5 +79,15 @@ async fn setup_workers(
 }
 
 fn setup_job_registry() -> web::Data<JobExecutorRegistry> {
-    web::Data::new(JobExecutorRegistry::new())
+    web::Data::new(JobExecutorRegistry::from([
+        ("sleep".into(), JobExecutor::Async(Arc::new(Sleep))),
+        (
+            "always-failing".into(),
+            JobExecutor::Async(Arc::new(AlwaysFailing)),
+        ),
+        (
+            "cancellation-job".into(),
+            JobExecutor::Async(Arc::new(CancellationJob)),
+        ),
+    ]))
 }

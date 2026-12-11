@@ -9,3 +9,5 @@ chrono.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 derive_more.workspace = true
+
+uuid = { version = "1.29.3", features = ["v4"] }

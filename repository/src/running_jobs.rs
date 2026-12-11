@@ -3,7 +3,8 @@
 use chrono::Utc;
 use sea_orm::{
     ActiveValue, Condition, DeleteResult, ExprTrait, InsertResult, UpdateResult,
-    entity::prelude::*, sea_query::Query,
+    entity::prelude::*,
+    sea_query::{Func, Query},
 };
 
 use crate::{
@@ -95,23 +96,17 @@ where
         });
     }
 
-    let active_model = ActiveModel {
-        job_id: ActiveValue::Set(claimed_job.job_id),
-        heartbeat_at: ActiveValue::Set(Utc::now()),
-        lease_until: ActiveValue::Set(lease_until),
-        ..Default::default()
-    };
-
-    Entity::update(active_model)
-        .validate()
-        .map_err(|err| RepositoryError {
-            kind: RepositoryErrorKind::DbError(err),
-            message: "Failed to validate updated entry of a running job".to_string(),
-        })?
+    Entity::update_many()
+        .col_expr(Column::HeartbeatAt, Expr::value(Utc::now()))
+        .col_expr(Column::LeaseUntil, Expr::value(lease_until))
         .filter(Column::JobId.eq(claimed_job.job_id))
         .filter(Column::Generation.eq(claimed_job.generation))
-        .filter(Expr::col(Column::LeaseUntil).gte(Expr::current_timestamp()))
-        .exec_without_returning(db)
+        .filter(
+            Func::cust("datetime")
+                .arg(Expr::col(Column::LeaseUntil))
+                .gte(Expr::current_timestamp()),
+        )
+        .exec(db)
         .await
         .map_err(|err| RepositoryError {
             kind: RepositoryErrorKind::DbError(err),
@@ -129,7 +124,11 @@ where
     Entity::delete_many()
         .filter(Column::JobId.eq(claimed_job.job_id))
         .filter(Column::Generation.eq(claimed_job.generation))
-        .filter(Expr::col(Column::LeaseUntil).gte(Expr::current_timestamp()))
+        .filter(
+            Func::cust("datetime")
+                .arg(Expr::col(Column::LeaseUntil))
+                .gte(Expr::current_timestamp()),
+        )
         .exec(db)
         .await
         .map_err(|err| RepositoryError {

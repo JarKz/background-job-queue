@@ -4,6 +4,10 @@ use derive_more::Display;
 use tokio::task::JoinError;
 use tokio_util::sync::CancellationToken;
 
+pub mod sleep;
+pub mod always_failing;
+pub mod cancellation_job;
+
 pub type JobExecutorRegistry = HashMap<Box<str>, JobExecutor>;
 
 pub enum JobExecutor {

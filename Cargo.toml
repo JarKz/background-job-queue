@@ -34,3 +34,4 @@ tracing = "0.1.44"
 async-channel = "2.5.0"
 async-trait = "0.1.92"
 tokio-util = "0.7.20"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

@@ -54,7 +54,7 @@ async fn add_job(
     job_executor_registry: web::Data<JobExecutorRegistry>,
     db: web::Data<DatabaseConnection>,
 ) -> impl Responder {
-    if job_list::PRIORITY_RANGE.contains(&request.priority) {
+    if !job_list::PRIORITY_RANGE.contains(&request.priority) {
         return HttpResponse::BadRequest().body(format!(
             "The priority should be between {} and {} (non-inclusive).",
             job_list::PRIORITY_RANGE.start,

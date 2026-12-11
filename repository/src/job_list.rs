@@ -6,7 +6,9 @@ use chrono::Utc;
 use derive_more::Display;
 use sea_orm::{
     ActiveValue, Condition, ExprTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect,
-    UpdateResult, entity::prelude::*, sea_query::Query,
+    UpdateResult,
+    entity::prelude::*,
+    sea_query::{Func, Query},
 };
 use serde::Serialize;
 
@@ -106,7 +108,7 @@ pub async fn create(job: Data, db: &DatabaseConnection) -> Result<Model, Reposit
     }
 
     let model = ActiveModel {
-        id: ActiveValue::NotSet,
+        id: ActiveValue::Set(Uuid::new_v4()),
         kind: ActiveValue::Set(job.kind),
         created_at: ActiveValue::Set(Utc::now()),
         payload: ActiveValue::Set(job.payload),
@@ -116,22 +118,13 @@ pub async fn create(job: Data, db: &DatabaseConnection) -> Result<Model, Reposit
         ..Default::default()
     };
 
-    let result = Entity::insert(model)
-        .exec(db)
+    let model = Entity::insert(model)
+        .exec_with_returning(db)
         .await
         .map_err(|err| RepositoryError {
             kind: RepositoryErrorKind::DbError(err),
             message: "Cannot create a job".to_string(),
         })?;
-
-    let model = Entity::find_by_id(result.last_insert_id)
-        .one(db)
-        .await
-        .map_err(|err| RepositoryError {
-            kind: RepositoryErrorKind::DbError(err),
-            message: "Cannot perform select operation".to_string(),
-        })?
-        .expect("The inserted model has to exist.");
 
     Ok(model)
 }
@@ -352,7 +345,9 @@ where
                     .column(scheduled_jobs::Column::JobId)
                     .from(scheduled_jobs::Entity)
                     .and_where(
-                        Expr::col(scheduled_jobs::Column::LeaseUntil).lt(Expr::current_timestamp()),
+                        Func::cust("datetime")
+                            .arg(Expr::col(scheduled_jobs::Column::LeaseUntil))
+                            .lt(Expr::current_timestamp()),
                     )
                     .to_owned(),
             ),
@@ -397,7 +392,11 @@ where
                             ))),
                         )
                         .and(
-                            Expr::col((running_jobs::Entity, running_jobs::Column::LeaseUntil))
+                            Func::cust("datetime")
+                                .arg(Expr::col((
+                                    running_jobs::Entity,
+                                    running_jobs::Column::LeaseUntil,
+                                )))
                                 .lt(Expr::current_timestamp()),
                         ),
                 )
