@@ -2,11 +2,13 @@ use std::{collections::VecDeque, time::Duration};
 
 use async_channel::{Receiver, Sender};
 use chrono::Utc;
+use derive_more::Display;
 use repository::{
+    error::RepositoryError,
     job_list::{self, Job, JobId, Status},
     running_jobs, scheduled_jobs,
 };
-use sea_orm::TransactionTrait;
+use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
 use tracing::{Level, event};
 
 use crate::ApplicationState;
@@ -16,6 +18,12 @@ pub struct Scheduler {
     application_state: ApplicationState,
     queue: Sender<JobId>,
     interval: Duration,
+}
+
+#[derive(thiserror::Error, Debug, Display)]
+pub enum SchedulerError {
+    RepositoryError(#[from] RepositoryError),
+    DbErr(#[from] DbErr),
 }
 
 impl Scheduler {
@@ -39,7 +47,9 @@ impl Scheduler {
     )]
     pub async fn run(&mut self) {
         loop {
-            self.requeue_expired_jobs().await;
+            if let Err(err) = self.requeue_expired_jobs().await {
+                event!(Level::ERROR, "Failed to requeue expired jobs: {err}");
+            }
 
             if self.queue.len()
                 < self
@@ -60,98 +70,79 @@ impl Scheduler {
         skip_all,
         name = "scheduler::requeue_expired_jobs"
     )]
-    async fn requeue_expired_jobs(&mut self) {
-        let transaction = match self.application_state.database.begin().await {
-            Ok(transaction) => transaction,
-            Err(err) => {
-                event!(Level::ERROR, "Failed to start a transaction: {err}");
-                return;
-            }
-        };
+    async fn requeue_expired_jobs(&self) -> Result<(), SchedulerError> {
+        let transaction = self.application_state.database.begin().await?;
 
-        if let Err(err) = running_jobs::remove_obsolete_entries(&transaction).await {
+        self.requeue_expired_running_jobs(&transaction).await?;
+        self.requeue_expired_scheduled_jobs(&transaction).await?;
+
+        Ok(transaction.commit().await?)
+    }
+
+    #[tracing::instrument(
+        level = Level::INFO,
+        skip_all,
+        name = "scheduler::requeue_expired_running_jobs"
+    )]
+    async fn requeue_expired_running_jobs<C>(&self, transaction: &C) -> Result<(), SchedulerError>
+    where
+        C: ConnectionTrait,
+    {
+        let delete_result = running_jobs::remove_obsolete_entries(transaction).await?;
+
+        if delete_result.rows_affected > 0 {
             event!(
-                Level::ERROR,
-                "Failed to remove obsolete entries from running_jobs table: {err}"
-            );
-            return;
+                Level::INFO,
+                "Removed {} obsolete entries of running job leases.",
+                delete_result.rows_affected
+            )
         }
 
-        let requeued_running_jobs = match job_list::requeue_expired_running_jobs(&transaction).await
-        {
-            Ok(requeued_jobs) => {
-                if !requeued_jobs.is_empty() {
-                    event!(
-                        Level::INFO,
-                        "Successfully requeued {} expired running jobs.",
-                        requeued_jobs.len()
-                    );
-                }
+        let requeued_running_jobs = job_list::requeue_expired_running_jobs(transaction).await?;
 
-                requeued_jobs
-            }
-            Err(err) => {
-                event!(
-                    Level::ERROR,
-                    "Failed to requeue expired running jobs: {err}"
-                );
-                return;
-            }
-        };
+        if !requeued_running_jobs.is_empty() {
+            event!(
+                Level::INFO,
+                "Successfully requeued {} expired running jobs.",
+                requeued_running_jobs.len()
+            );
 
-        if !requeued_running_jobs.is_empty()
-            && let Err(err) = running_jobs::remove_by_job_generations(
+            running_jobs::remove_by_claimed_jobs(
                 requeued_running_jobs.into_iter().map(|job| job.into()),
-                &transaction,
+                transaction,
             )
-            .await
-        {
-            event!(
-                Level::ERROR,
-                "Failed to remove obsolete running job leases: {err}"
-            );
-            return;
+            .await?;
         }
 
-        let requeued_scheduled_jobs =
-            match job_list::requeue_expired_scheduled_jobs(&transaction).await {
-                Ok(requeued_jobs) => {
-                    if !requeued_jobs.is_empty() {
-                        event!(
-                            Level::INFO,
-                            "Successfully requeued {} expired scheduled jobs.",
-                            requeued_jobs.len()
-                        );
-                    }
+        Ok(())
+    }
 
-                    requeued_jobs
-                }
-                Err(err) => {
-                    event!(
-                        Level::ERROR,
-                        "Failed to requeue expired scheduled jobs: {err}"
-                    );
-                    return;
-                }
-            };
+    #[tracing::instrument(
+        level = Level::INFO,
+        skip_all,
+        name = "scheduler::requeue_expired_scheduled_jobs"
+    )]
+    async fn requeue_expired_scheduled_jobs<C>(&self, transaction: &C) -> Result<(), SchedulerError>
+    where
+        C: ConnectionTrait,
+    {
+        let requeued_scheduled_jobs = job_list::requeue_expired_scheduled_jobs(transaction).await?;
 
-        if !requeued_scheduled_jobs.is_empty()
-            && let Err(err) = scheduled_jobs::remove_by_job_ids(
+        if !requeued_scheduled_jobs.is_empty() {
+            event!(
+                Level::INFO,
+                "Successfully requeued {} expired scheduled jobs.",
+                requeued_scheduled_jobs.len()
+            );
+
+            scheduled_jobs::remove_by_job_ids(
                 requeued_scheduled_jobs.into_iter().map(|job| job.id),
-                &transaction,
+                transaction,
             )
-            .await
-        {
-            event!(
-                Level::ERROR,
-                "Failed to remove obsolete scheduled jobs: {err}"
-            );
-            return;
+            .await?;
         }
 
-        if let Err(err) = transaction.commit().await {
-            event!(Level::ERROR, "Failed to commit the transaction: {err}");
-        }
+        Ok(())
     }
 
     #[tracing::instrument(

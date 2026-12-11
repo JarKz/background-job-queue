@@ -1,8 +1,12 @@
+use std::num::NonZeroU32;
+
 use actix_web::{HttpResponse, Responder, Scope, get, post, web};
 use repository::{error::RepositoryError, job_list};
 use sea_orm::{DatabaseConnection, entity::prelude::DateTimeUtc, sqlx::types::Uuid};
 use serde::Deserialize;
 use tracing::{Level, event};
+
+use crate::background_job::JobExecutorRegistry;
 
 pub fn scope() -> Scope {
     web::scope("/api")
@@ -31,6 +35,7 @@ struct AddJobRequest {
     kind: String,
     payload: serde_json::Value,
     priority: u32,
+    max_attempts: NonZeroU32,
 }
 
 #[post("/jobs")]
@@ -41,6 +46,7 @@ struct AddJobRequest {
 )]
 async fn add_job(
     request: web::Json<AddJobRequest>,
+    job_executor_registry: web::Data<JobExecutorRegistry>,
     db: web::Data<DatabaseConnection>,
 ) -> impl Responder {
     if job_list::PRIORITY_RANGE.contains(&request.priority) {
@@ -51,13 +57,17 @@ async fn add_job(
         ));
     }
 
-    // TODO: check the availability of job type
+    if !job_executor_registry.contains_key(&*request.kind) {
+        return HttpResponse::BadRequest()
+            .body(format!("The job type {} is unknown.", request.kind));
+    }
 
     let model = match job_list::create(
         job_list::Data {
             kind: request.kind.clone(),
             payload: serde_json::to_string(&request.payload).unwrap(),
             priority: request.priority,
+            max_attempts: request.max_attempts,
         },
         &db,
     )
@@ -157,8 +167,13 @@ async fn cancel_job() -> impl Responder {
     HttpResponse::Ok()
 }
 
-#[get("/status-statistic")]
-async fn get_status_statistic() -> impl Responder {
-    todo!();
-    HttpResponse::Ok()
+#[get("/status-statistics")]
+async fn get_status_statistic(db: web::Data<DatabaseConnection>) -> impl Responder {
+    match job_list::status_statistics(&**db).await {
+        Ok(job_statistics) => HttpResponse::Ok().json(job_statistics),
+        Err(err) => {
+            event!(Level::ERROR, "{err}");
+            convert_repository_error(err)
+        }
+    }
 }

@@ -8,7 +8,7 @@ use sea_orm::{
 
 use crate::{
     error::{RepositoryError, RepositoryErrorKind},
-    job_list::{self, JobGeneration},
+    job_list::{self, ClaimedJob},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
@@ -44,7 +44,7 @@ impl Related<super::job_list::Entity> for Entity {
 impl ActiveModelBehavior for ActiveModel {}
 
 pub async fn create_lease<C>(
-    job_generation: JobGeneration,
+    claimed_job: ClaimedJob,
     lease_until: DateTimeUtc,
     db: &C,
 ) -> Result<InsertResult<ActiveModel>, RepositoryError>
@@ -61,8 +61,8 @@ where
     }
 
     let active_model = ActiveModel {
-        job_id: ActiveValue::Set(job_generation.job_id),
-        generation: ActiveValue::Set(job_generation.generation),
+        job_id: ActiveValue::Set(claimed_job.job_id),
+        generation: ActiveValue::Set(claimed_job.generation),
         started_at: ActiveValue::Set(Utc::now()),
         heartbeat_at: ActiveValue::Set(Utc::now()),
         lease_until: ActiveValue::Set(lease_until),
@@ -79,7 +79,7 @@ where
 }
 
 pub async fn renew_lease<C>(
-    job_generation: JobGeneration,
+    claimed_job: ClaimedJob,
     lease_until: DateTimeUtc,
     db: &C,
 ) -> Result<UpdateResult, RepositoryError>
@@ -96,7 +96,7 @@ where
     }
 
     let active_model = ActiveModel {
-        job_id: ActiveValue::Set(job_generation.job_id),
+        job_id: ActiveValue::Set(claimed_job.job_id),
         heartbeat_at: ActiveValue::Set(Utc::now()),
         lease_until: ActiveValue::Set(lease_until),
         ..Default::default()
@@ -108,8 +108,8 @@ where
             kind: RepositoryErrorKind::DbError(err),
             message: "Failed to validate updated entry of a running job".to_string(),
         })?
-        .filter(Column::JobId.eq(job_generation.job_id))
-        .filter(Column::Generation.eq(job_generation.generation))
+        .filter(Column::JobId.eq(claimed_job.job_id))
+        .filter(Column::Generation.eq(claimed_job.generation))
         .filter(Expr::col(Column::LeaseUntil).gte(Expr::current_timestamp()))
         .exec_without_returning(db)
         .await
@@ -119,16 +119,16 @@ where
         })
 }
 
-pub async fn remove_by_job_generation<C>(
-    job_generation: JobGeneration,
+pub async fn remove_by_claimed_job<C>(
+    claimed_job: ClaimedJob,
     db: &C,
 ) -> Result<DeleteResult, RepositoryError>
 where
     C: ConnectionTrait,
 {
     Entity::delete_many()
-        .filter(Column::JobId.eq(job_generation.job_id))
-        .filter(Column::Generation.eq(job_generation.generation))
+        .filter(Column::JobId.eq(claimed_job.job_id))
+        .filter(Column::Generation.eq(claimed_job.generation))
         .filter(Expr::col(Column::LeaseUntil).gte(Expr::current_timestamp()))
         .exec(db)
         .await
@@ -138,34 +138,34 @@ where
         })
 }
 
-pub async fn remove_by_job_generations<JobGenerations, IterType, C>(
-    job_generations: JobGenerations,
+pub async fn remove_by_claimed_jobs<ClaimedJobs, IterType, C>(
+    claimed_jobs: ClaimedJobs,
     db: &C,
 ) -> Result<DeleteResult, RepositoryError>
 where
-    JobGenerations: IntoIterator<Item = JobGeneration, IntoIter = IterType>,
-    IterType: ExactSizeIterator<Item = JobGeneration>,
+    ClaimedJobs: IntoIterator<Item = ClaimedJob, IntoIter = IterType>,
+    IterType: ExactSizeIterator<Item = ClaimedJob>,
     C: ConnectionTrait,
 {
-    let iter = job_generations.into_iter();
+    let iter = claimed_jobs.into_iter();
 
     if iter.len() == 0 {
         return Ok(DeleteResult::empty());
     }
 
     Entity::delete_many()
-        .filter(iter.fold(Condition::any(), |condition, job_generation| {
+        .filter(iter.fold(Condition::any(), |condition, claimed_job| {
             condition.add(
                 Condition::all()
-                    .add(Column::JobId.eq(job_generation.job_id))
-                    .add(Column::Generation.eq(job_generation.generation)),
+                    .add(Column::JobId.eq(claimed_job.job_id))
+                    .add(Column::Generation.eq(claimed_job.generation)),
             )
         }))
         .exec(db)
         .await
         .map_err(|err| RepositoryError {
             kind: RepositoryErrorKind::DbError(err),
-            message: "Failed to delete entries by JobGenerations".to_string(),
+            message: "Failed to delete entries by ClaimedJobs".to_string(),
         })
 }
 

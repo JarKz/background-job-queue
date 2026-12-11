@@ -6,7 +6,7 @@ use chrono::Utc;
 use derive_more::Display;
 use repository::{
     error::RepositoryError,
-    job_list::{self, JobGeneration, JobId, Status},
+    job_list::{self, ClaimedJob, JobId, Status},
     running_jobs,
 };
 use sea_orm::{DbErr, TransactionTrait};
@@ -27,21 +27,21 @@ pub struct Worker {
 pub enum WorkerError {
     #[display("The job is impossible to claim. It might be claimed by another worker.")]
     CannotClaim,
-    #[display("The job {job_generation} is expired and it's impossible to use further.")]
+    #[display("The job {claimed_job} is expired and it's impossible to use further.")]
     JobIsExpired {
-        job_generation: JobGeneration,
+        claimed_job: ClaimedJob,
     },
-    #[display("The job {job_generation} is missing from database and cannot be executed.")]
+    #[display("The job {claimed_job} is missing from database and cannot be executed.")]
     MissingJob {
-        job_generation: JobGeneration,
+        claimed_job: ClaimedJob,
     },
     #[display("A job executor is missing for type {job_type}.")]
     MissingJobExecutor {
         job_type: String,
     },
-    #[display("A worker has lost the ownership of job {job_generation}")]
+    #[display("A worker has lost the ownership of job {claimed_job}")]
     JobOwnershipLost {
-        job_generation: JobGeneration,
+        claimed_job: ClaimedJob,
     },
     JobExecutorError(#[from] JobExecutionError),
     RepositoryError(#[from] RepositoryError),
@@ -66,16 +66,16 @@ impl Worker {
                 }
             };
 
-            let job_generation = match self.claim_job(job_id).await {
-                Ok(job_generation) => job_generation,
+            let claimed_job = match self.claim_job(job_id).await {
+                Ok(claimed_job) => claimed_job,
                 Err(err) => {
                     event!(Level::ERROR, "Failed to claim job {}: {err}", job_id.id);
                     continue;
                 }
             };
 
-            let execution = self.execute_job(job_generation);
-            let heartbeat = self.maintain_lease(job_generation);
+            let execution = self.execute_job(claimed_job);
+            let heartbeat = self.maintain_lease(claimed_job);
 
             tokio::select! {
                 result = execution => {
@@ -85,11 +85,15 @@ impl Worker {
                         },
                         Err(worker_error) => {
                             event!(Level::INFO, "Job {job_id} has failed: {worker_error}");
-                            Status::FAILED
+                            if claimed_job.attempt >= claimed_job.max_attempts {
+                                Status::DEAD
+                            } else {
+                                Status::FAILED
+                            }
                         },
                     };
 
-                    if let Err(err) = self.update_status(job_generation, new_status).await {
+                    if let Err(err) = self.update_status(claimed_job, new_status).await {
                         event!(Level::ERROR, "Failed to update the status of job {job_id}: {err}");
                     }
                 }
@@ -100,7 +104,7 @@ impl Worker {
         }
     }
 
-    async fn claim_job(&self, job_id: JobId) -> Result<JobGeneration, WorkerError> {
+    async fn claim_job(&self, job_id: JobId) -> Result<ClaimedJob, WorkerError> {
         let transaction = self.application_state.database.begin().await?;
 
         let mut update_result = job_list::claim_job(job_id, &transaction).await?;
@@ -115,24 +119,24 @@ impl Worker {
             return Err(WorkerError::CannotClaim);
         };
 
-        let job_generation: JobGeneration = job.into();
+        let claimed_job: ClaimedJob = job.into();
 
         running_jobs::create_lease(
-            job_generation,
+            claimed_job,
             Utc::now() + Duration::from_secs(30),
             &transaction,
         )
         .await?;
 
         transaction.commit().await?;
-        Ok(job_generation)
+        Ok(claimed_job)
     }
 
-    async fn execute_job(&self, job_generation: JobGeneration) -> Result<(), WorkerError> {
+    async fn execute_job(&self, claimed_job: ClaimedJob) -> Result<(), WorkerError> {
         let Some(job) =
-            job_list::find_running_job(job_generation, &**self.application_state.database).await?
+            job_list::find_running_job(claimed_job, &**self.application_state.database).await?
         else {
-            return Err(WorkerError::MissingJob { job_generation });
+            return Err(WorkerError::MissingJob { claimed_job });
         };
 
         let Some(job_executor) = self.job_executor_registry.get(&*job.kind) else {
@@ -144,21 +148,21 @@ impl Worker {
 
     async fn update_status(
         &self,
-        job_generation: JobGeneration,
+        claimed_job: ClaimedJob,
         new_status: &str,
     ) -> Result<(), WorkerError> {
         let transaction = self.application_state.database.begin().await?;
 
         let delete_result =
-            running_jobs::remove_by_job_generation(job_generation, &transaction).await?;
+            running_jobs::remove_by_claimed_job(claimed_job, &transaction).await?;
 
         if delete_result.rows_affected != 1 {
             transaction.rollback().await?;
-            return Err(WorkerError::JobOwnershipLost { job_generation });
+            return Err(WorkerError::JobOwnershipLost { claimed_job });
         }
 
-        let update_result = job_list::update_job_status_with_generation(
-            job_generation,
+        let update_result = job_list::update_claimed_job_status(
+            claimed_job,
             [Status::RUNNING],
             new_status,
             &transaction,
@@ -167,23 +171,23 @@ impl Worker {
 
         if update_result.rows_affected != 1 {
             transaction.rollback().await?;
-            return Err(WorkerError::JobOwnershipLost { job_generation });
+            return Err(WorkerError::JobOwnershipLost { claimed_job });
         }
 
         Ok(transaction.commit().await?)
     }
 
-    async fn maintain_lease(&self, job_generation: JobGeneration) -> Result<!, WorkerError> {
+    async fn maintain_lease(&self, claimed_job: ClaimedJob) -> Result<!, WorkerError> {
         loop {
             let update_result = running_jobs::renew_lease(
-                job_generation,
+                claimed_job,
                 Utc::now() + Duration::from_secs(30),
                 &**self.application_state.database,
             )
             .await?;
 
             if update_result.rows_affected != 1 {
-                return Err(WorkerError::JobIsExpired { job_generation });
+                return Err(WorkerError::JobIsExpired { claimed_job });
             }
 
             tokio::time::sleep(Self::HEARTBEAT_INTERVAL).await;
