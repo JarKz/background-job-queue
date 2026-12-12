@@ -144,7 +144,7 @@ async fn find_jobs(
     name = "api::find_job_by_id"
 )]
 async fn find_job_by_id(id: web::Path<Uuid>, db: web::Data<DatabaseConnection>) -> impl Responder {
-    match job_list::find_by_id(*id, &db).await {
+    match job_list::find_by_id(*id, &**db).await {
         Ok(Some(model)) => HttpResponse::Found().json(model),
         Ok(None) => HttpResponse::NotFound().body("The requested job doesn't exist."),
         Err(err) => {
@@ -164,7 +164,7 @@ async fn find_job_status_by_id(
     id: web::Path<Uuid>,
     db: web::Data<DatabaseConnection>,
 ) -> impl Responder {
-    match job_list::find_by_id(*id, &db).await {
+    match job_list::find_by_id(*id, &**db).await {
         Ok(Some(model)) => HttpResponse::Found().body(model.status),
         Ok(None) => HttpResponse::NotFound().body("The requested job doesn't exist."),
         Err(err) => {

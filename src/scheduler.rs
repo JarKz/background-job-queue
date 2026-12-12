@@ -45,7 +45,7 @@ impl Scheduler {
         skip_all,
         name = "scheduler::loop"
     )]
-    pub async fn run(&mut self) {
+    pub async fn run(&self) {
         loop {
             if let Err(err) = self.requeue_expired_jobs().await {
                 event!(Level::ERROR, "Failed to requeue expired jobs: {err}");
@@ -70,7 +70,7 @@ impl Scheduler {
         skip_all,
         name = "scheduler::requeue_expired_jobs"
     )]
-    async fn requeue_expired_jobs(&self) -> Result<(), SchedulerError> {
+    pub async fn requeue_expired_jobs(&self) -> Result<(), SchedulerError> {
         let transaction = self.application_state.database.begin().await?;
 
         self.requeue_expired_running_jobs(&transaction).await?;
@@ -160,7 +160,7 @@ impl Scheduler {
         skip_all,
         name = "scheduler::queue_jobs"
     )]
-    async fn queue_jobs(&mut self) {
+    pub async fn queue_jobs(&self) {
         let transaction = match self.application_state.database.begin().await {
             Ok(transaction) => transaction,
             Err(err) => {

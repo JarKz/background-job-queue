@@ -141,6 +141,7 @@ pub async fn create(job: Data, db: &DatabaseConnection) -> Result<Model, Reposit
     Ok(model)
 }
 
+#[derive(Default)]
 pub struct SelectFilter {
     pub created_since: Option<DateTimeUtc>,
     pub created_before: Option<DateTimeUtc>,
@@ -177,10 +178,10 @@ pub async fn find(
     })
 }
 
-pub async fn find_by_id(
-    id: Uuid,
-    db: &DatabaseConnection,
-) -> Result<Option<Model>, RepositoryError> {
+pub async fn find_by_id<C>(id: Uuid, db: &C) -> Result<Option<Model>, RepositoryError>
+where
+    C: ConnectionTrait,
+{
     Entity::find_by_id(id)
         .one(db)
         .await

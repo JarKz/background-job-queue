@@ -1,17 +1,7 @@
-use std::{sync::Arc, time::Duration};
-
 use actix_web::{App, HttpServer, web};
-use sea_orm::{Database, DatabaseConnection};
+use background_job_queue::{ApplicationState, setup_job_registry, setup_workers};
+use sea_orm::Database;
 use tracing_subscriber::EnvFilter;
-
-use crate::{
-    background_job::{
-        JobExecutor, JobExecutorRegistry, always_failing::AlwaysFailing,
-        cancellation_job::CancellationJob, sleep::Sleep,
-    },
-    scheduler::Scheduler,
-    worker::Worker,
-};
 
 pub mod api;
 pub mod background_job;
@@ -30,7 +20,7 @@ async fn main() -> std::io::Result<()> {
             .expect("The database should be set."),
     );
 
-    let job_executor_registry = setup_job_registry();
+    let job_executor_registry = web::Data::new(setup_job_registry());
 
     setup_workers(
         ApplicationState {
@@ -49,45 +39,4 @@ async fn main() -> std::io::Result<()> {
     .bind(("127.0.0.1", 8080))?
     .run()
     .await
-}
-
-#[derive(Debug, Clone)]
-pub struct ApplicationState {
-    pub database: web::Data<DatabaseConnection>,
-}
-
-async fn setup_workers(
-    application_state: ApplicationState,
-    job_executor_registry: web::Data<JobExecutorRegistry>,
-) {
-    const WORKER_COUNT: usize = 4;
-
-    let (mut scheduler, receiver) =
-        Scheduler::new(application_state.clone(), Duration::from_millis(20));
-
-    tokio::spawn(async move { scheduler.run().await });
-
-    for _ in 0..WORKER_COUNT {
-        let mut worker = Worker {
-            application_state: application_state.clone(),
-            job_executor_registry: job_executor_registry.clone(),
-            queue: receiver.clone(),
-        };
-
-        tokio::spawn(async move { worker.run().await });
-    }
-}
-
-fn setup_job_registry() -> web::Data<JobExecutorRegistry> {
-    web::Data::new(JobExecutorRegistry::from([
-        ("sleep".into(), JobExecutor::Async(Arc::new(Sleep))),
-        (
-            "always-failing".into(),
-            JobExecutor::Async(Arc::new(AlwaysFailing)),
-        ),
-        (
-            "cancellation-job".into(),
-            JobExecutor::Async(Arc::new(CancellationJob)),
-        ),
-    ]))
 }
