@@ -18,6 +18,7 @@ use crate::{
     background_job::{JobErrorKind, JobExecutionError, JobExecutor, JobExecutorRegistry},
 };
 
+#[derive(Clone)]
 pub struct Worker {
     pub application_state: ApplicationState,
     pub job_executor_registry: web::Data<JobExecutorRegistry>,
@@ -26,6 +27,8 @@ pub struct Worker {
 
 #[derive(thiserror::Error, Debug, Display)]
 pub enum WorkerError {
+    #[display("The receiver channel has unexpectedly closed")]
+    ChannelClosed,
     #[display("The job is impossible to claim. It might be claimed by another worker.")]
     CannotClaim,
     #[display("The job {claimed_job} is expired and it's impossible to use further.")]
@@ -58,13 +61,13 @@ impl Worker {
         skip_all,
         name = "worker::loop"
     )]
-    pub async fn run(&mut self) {
+    pub async fn run(self) -> Result<!, WorkerError> {
         loop {
             let job_id = match self.queue.recv().await {
                 Ok(job_id) => job_id,
                 Err(err) => {
                     event!(Level::ERROR, "Channel is unexpectedly closed: {err}");
-                    return;
+                    return Err(WorkerError::ChannelClosed);
                 }
             };
 

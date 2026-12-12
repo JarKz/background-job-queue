@@ -204,7 +204,7 @@ async fn concurrent_jobs() {
 
     assert_eq!(created_jobs.len(), TOTAL_JOBS);
 
-    let scheduler_loop = environment.scheduler.run();
+    let scheduler_loop = environment.scheduler.clone().run();
     let db_checker = async {
         loop {
             let jobs = job_list::find(SelectFilter::default(), &environment.db)

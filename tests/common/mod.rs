@@ -11,7 +11,7 @@ use background_job_queue::{
     background_job::{JobExecutor, JobExecutorRegistry},
     scheduler::Scheduler,
     setup_job_registry,
-    worker::Worker,
+    worker::{Worker, WorkerError},
 };
 use migration::MigratorTrait;
 use repository::job_list::{self, JobId};
@@ -27,7 +27,7 @@ pub struct TestEnvironment {
     pub db: web::Data<DatabaseConnection>,
     pub scheduler: Scheduler,
     _directory: TempDir,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: Vec<JoinHandle<Result<!, WorkerError>>>,
 }
 
 impl TestEnvironment {
@@ -78,11 +78,11 @@ impl TestEnvironment {
         application_state: ApplicationState,
         job_executor_registry: web::Data<JobExecutorRegistry>,
         receiver: Receiver<JobId>,
-    ) -> Vec<tokio::task::JoinHandle<()>> {
+    ) -> Vec<tokio::task::JoinHandle<Result<!, WorkerError>>> {
         let mut tasks = vec![];
 
         for _ in 0..worker_count.get() {
-            let mut worker = Worker {
+            let worker = Worker {
                 application_state: application_state.clone(),
                 job_executor_registry: job_executor_registry.clone(),
                 queue: receiver.clone(),

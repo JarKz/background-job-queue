@@ -13,7 +13,7 @@ use tracing::{Level, event};
 
 use crate::ApplicationState;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Scheduler {
     application_state: ApplicationState,
     queue: Sender<JobId>,
@@ -45,7 +45,7 @@ impl Scheduler {
         skip_all,
         name = "scheduler::loop"
     )]
-    pub async fn run(&self) {
+    pub async fn run(self) -> Result<!, SchedulerError> {
         loop {
             if let Err(err) = self.requeue_expired_jobs().await {
                 event!(Level::ERROR, "Failed to requeue expired jobs: {err}");

@@ -2,6 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use actix_web::web;
 use sea_orm::DatabaseConnection;
+use tracing::{Level, event};
 
 use crate::{
     background_job::{
@@ -38,25 +39,51 @@ pub struct ApplicationState {
 pub async fn setup_workers(
     application_state: ApplicationState,
     job_executor_registry: web::Data<JobExecutorRegistry>,
-) -> Vec<tokio::task::JoinHandle<()>> {
+) {
     const WORKER_COUNT: usize = 4;
 
-    let (mut scheduler, receiver) =
+    let (scheduler, receiver) =
         Scheduler::new(application_state.clone(), Duration::from_millis(20));
 
-    let mut tasks = vec![];
-
-    tasks.push(tokio::spawn(async move { scheduler.run().await }));
+    tokio::spawn(task_supervisor(scheduler, |scheduler| scheduler.run()));
 
     for _ in 0..WORKER_COUNT {
-        let mut worker = Worker {
+        let worker = Worker {
             application_state: application_state.clone(),
             job_executor_registry: job_executor_registry.clone(),
             queue: receiver.clone(),
         };
 
-        tasks.push(tokio::spawn(async move { worker.run().await }));
+        tokio::spawn(task_supervisor(worker, |worker| worker.run()));
     }
+}
 
-    tasks
+#[tracing::instrument(
+    level = Level::INFO,
+    skip_all,
+    name = "task_supervisor"
+)]
+pub async fn task_supervisor<I, R, F, E>(instance: I, run: R) -> !
+where
+    I: Clone + Send + 'static,
+    R: Fn(I) -> F + Clone + Send + Sync + 'static,
+    F: Future<Output = Result<!, E>> + Send + 'static,
+    E: std::error::Error + Send + 'static,
+{
+    loop {
+        let instance = instance.clone();
+        let run = run.clone();
+
+        match tokio::spawn(async move { run(instance).await }).await {
+            Ok(Err(task_error)) => {
+                event!(Level::ERROR, "A task returned an error: {task_error}")
+            }
+            Err(error) if error.is_panic() => {
+                event!(Level::ERROR, "A task has panicked: {error}")
+            }
+            Err(error) => event!(Level::ERROR, "A task failed: {error}"),
+        }
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
