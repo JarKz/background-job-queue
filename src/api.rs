@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 
 use actix_web::{HttpResponse, Responder, Scope, get, post, web};
+use chrono::Utc;
 use repository::{
     error::RepositoryError,
     job_list::{self, Status},
@@ -41,6 +42,7 @@ struct AddJobRequest {
     payload: serde_json::Value,
     priority: u32,
     max_attempts: NonZeroU32,
+    run_at: Option<DateTimeUtc>,
 }
 
 #[post("/jobs")]
@@ -62,6 +64,11 @@ async fn add_job(
         ));
     }
 
+    if request.run_at.is_some_and(|run_at| Utc::now() > run_at) {
+        return HttpResponse::BadRequest()
+            .body("The `run_at` field should have a future datetime, not the past.");
+    }
+
     if !job_executor_registry.contains_key(&*request.kind) {
         return HttpResponse::BadRequest()
             .body(format!("The job type {} is unknown.", request.kind));
@@ -73,6 +80,7 @@ async fn add_job(
             payload: serde_json::to_string(&request.payload).unwrap(),
             priority: request.priority,
             max_attempts: request.max_attempts,
+            run_at: request.run_at,
         },
         &db,
     )

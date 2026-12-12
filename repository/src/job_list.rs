@@ -50,6 +50,7 @@ pub struct Model {
 
     pub attempt: i64,
     pub max_attempts: i64,
+    pub run_at: DateTimeUtc,
 
     pub execution_generation: i64,
     pub status: String,
@@ -95,6 +96,7 @@ pub struct Data {
     pub payload: String,
     pub priority: u32,
     pub max_attempts: NonZeroU32,
+    pub run_at: Option<DateTimeUtc>,
 }
 
 pub async fn create(job: Data, db: &DatabaseConnection) -> Result<Model, RepositoryError> {
@@ -103,7 +105,16 @@ pub async fn create(job: Data, db: &DatabaseConnection) -> Result<Model, Reposit
             kind: RepositoryErrorKind::InvalidValue {
                 column: "priority".to_string(),
             },
-            message: "Invalid value on the column".to_string(),
+            message: "The priority is out of range of possible values".to_string(),
+        });
+    }
+
+    if job.run_at.is_some_and(|run_at| Utc::now() > run_at) {
+        return Err(RepositoryError {
+            kind: RepositoryErrorKind::InvalidValue {
+                column: "run_at".to_string(),
+            },
+            message: "The provided run_at is in the past".to_string(),
         });
     }
 
@@ -115,6 +126,7 @@ pub async fn create(job: Data, db: &DatabaseConnection) -> Result<Model, Reposit
         priority: ActiveValue::Set(job.priority as _),
         max_attempts: ActiveValue::Set(job.max_attempts.get() as _),
         status: ActiveValue::Set(Status::PENDING.to_string()),
+        run_at: ActiveValue::Set(job.run_at.unwrap_or_else(Utc::now)),
         ..Default::default()
     };
 
@@ -206,6 +218,11 @@ where
 {
     Entity::find()
         .filter(Column::Status.is_in([Status::PENDING, Status::FAILED]))
+        .filter(
+            Func::cust("datetime")
+                .arg(Expr::col(Column::RunAt))
+                .lte(Expr::current_timestamp()),
+        )
         .order_by_asc(Column::CreatedAt)
         .order_by_asc(Column::Priority)
         .order_by_asc(Column::Id)
